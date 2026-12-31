@@ -1,0 +1,8 @@
+openai
+python-dotenv
+pydantic
+tavily-python
+rich
+typer
+Pillow
+pytest

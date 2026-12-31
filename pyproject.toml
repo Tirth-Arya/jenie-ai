@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jenie"
+version = "0.1.0"
+description = "Context-to-action personal AI agent powered by NVIDIA Nemotron 3.5 Super VL on Nebius Token Factory and Tavily Search."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "openai",
+    "python-dotenv",
+    "pydantic",
+    "tavily-python",
+    "rich",
+    "typer",
+    "Pillow",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+jenie = "jenie.cli:app"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -9,6 +9,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from jenie.agent.schemas import DailyBrief, ImageExtractionResult, ResearchReport
 from jenie.memory.models import (
     ActionLog,
     ApprovalStatus,
@@ -166,3 +167,119 @@ def build_action_logs_table(logs: list[ActionLog]) -> Table:
             log.created_at.replace("T", " ")[:19],
         )
     return table
+
+
+def build_extraction_preview_table(result: ImageExtractionResult) -> Table:
+    """Display extracted screenshot items before user approval."""
+    table = Table(
+        title=f"Extracted Tasks ({result.source_type})",
+        show_lines=False,
+    )
+    table.add_column("#", style="dim", justify="right")
+    table.add_column("Title", style="bold")
+    table.add_column("Deadline")
+    table.add_column("Priority")
+    table.add_column("Category", style="magenta")
+    table.add_column("Conf.", justify="right")
+    table.add_column("Flag")
+
+    for idx, item in enumerate(result.items, start=1):
+        if item.deadline:
+            dl = f"{item.deadline} [{item.due_date_source.value if item.due_date_source else 'extracted'}]"
+        elif item.raw_deadline_text:
+            dl = f"[yellow]Unresolved: {item.raw_deadline_text}[/yellow]"
+        else:
+            dl = "[dim]None[/dim]"
+
+        flag = "[yellow]Review[/yellow]" if item.uncertain else "[green]Clear[/green]"
+        table.add_row(
+            str(idx),
+            item.title,
+            dl,
+            Text(item.priority.value.upper(), style=_PRIORITY_STYLE[item.priority]),
+            item.category.value,
+            f"{int(round(item.confidence * 100))}%",
+            flag,
+        )
+    return table
+
+
+def build_research_panel(report: ResearchReport) -> Panel:
+    """Render a grounded research report preserving exact Tavily source URLs."""
+    lines = [f"[bold]Executive Summary[/bold]\n{report.executive_summary}"]
+
+    if report.key_findings:
+        lines.append("\n[bold]Key Findings[/bold]")
+        for finding in report.key_findings:
+            lines.append(f"• {finding}")
+
+    if report.relevant_dates:
+        lines.append("\n[bold]Relevant Dates[/bold]")
+        for dt in report.relevant_dates:
+            lines.append(f"• {dt}")
+
+    if report.suggested_next_steps:
+        lines.append("\n[bold]Suggested Next Steps[/bold] [dim](AI suggestion)[/dim]")
+        for step in report.suggested_next_steps:
+            lines.append(f"• {step}")
+
+    lines.append("\n[bold]Sources (Tavily Search)[/bold]")
+    if not report.sources:
+        lines.append("• (none returned)")
+    else:
+        for idx, src in enumerate(report.sources, start=1):
+            date_tag = f" [dim]({src.published_date})[/dim]" if src.published_date else ""
+            lines.append(f"{idx}. [cyan]{src.title}[/cyan]{date_tag}\n   [dim]{src.url}[/dim]")
+
+    if report.synthesized_by_model and report.model:
+        subtitle = f"Tavily Search + {report.model} · Nebius Token Factory"
+    else:
+        subtitle = "Tavily Search (live sources; synthesis off)"
+
+    return Panel(
+        "\n".join(lines),
+        title=f"[bold green]Research: {report.query}[/bold green]",
+        subtitle=f"[dim]{subtitle}[/dim]",
+        border_style="green",
+    )
+
+
+def build_daily_brief_panel(brief: DailyBrief) -> Panel:
+    """Render the Daily Intelligence Briefing panel strictly from saved state."""
+    lines = [f"[bold cyan]DAILY BRIEFING — {brief.date}[/bold cyan]"]
+
+    def _add_section(heading: str, items: list[Task], style: str) -> None:
+        if not items:
+            return
+        lines.append(f"\n[{style}]{heading}[/{style}]")
+        for idx, task in enumerate(items, start=1):
+            due_part = f" | Due: {task.due_date}" if task.due_date else ""
+            lines.append(
+                f"{idx}. [bold]{task.title}[/bold] "
+                f"[dim](Priority: {task.priority.value.title()}{due_part})[/dim]"
+            )
+
+    _add_section("OVERDUE", brief.overdue, "bold red")
+    _add_section("DUE TODAY", brief.due_today, "bold cyan")
+    _add_section("UPCOMING (NEXT 7 DAYS)", brief.upcoming, "bold yellow")
+    _add_section("ACTIVE — NO DEADLINE", brief.no_deadline[:5], "dim")
+    _add_section("RECENTLY COMPLETED", brief.completed[:5], "green")
+
+    if brief.relevant_memories:
+        lines.append("\n[bold magenta]RELEVANT CONTEXT[/bold magenta]")
+        for mem in brief.relevant_memories:
+            lines.append(f"• {mem}")
+
+    lines.append(f"\n[bold]JENIE'S SUGGESTION[/bold]\n{brief.suggestion}")
+
+    subtitle = (
+        f"Grounded in SQLite · Enhanced by {brief.model}"
+        if brief.ai_enhanced and brief.model
+        else "Grounded in SQLite"
+    )
+    return Panel(
+        "\n".join(lines),
+        title="[bold green]Good Day — Your Daily Briefing[/bold green]",
+        subtitle=f"[dim]{subtitle}[/dim]",
+        border_style="cyan",
+    )

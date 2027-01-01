@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import typer
 from pydantic import ValidationError
@@ -12,7 +13,10 @@ from rich.panel import Panel
 from rich.table import Table
 
 from jenie import __phase__, __version__
+from jenie.agent.context_builder import ContextBuilder
+from jenie.agent.orchestrator import AgentOrchestrator
 from jenie.config import Settings, load_settings
+from jenie.llm.multimodal import ImagePrepError, generate_sample_screenshot
 from jenie.llm.nebius_client import NebiusClient, NebiusClientError
 from jenie.memory.database import Database
 from jenie.memory.models import (
@@ -29,11 +33,19 @@ from jenie.memory.models import (
 from jenie.memory.repository import MemoryRepository
 from jenie.services.approval_service import ApprovalService, ConfirmCallback, ProposedAction
 from jenie.services.memory_service import MemoryService
+from jenie.services.research_service import ResearchService
 from jenie.services.task_service import TaskService
+from jenie.tools.daily_brief import DailyBriefTool
+from jenie.tools.image_analysis import ImageAnalysisError, ImageAnalysisTool
+from jenie.tools.task_tools import build_default_registry
+from jenie.tools.web_search import TavilySearchTool, WebSearchError
 from jenie.utils.formatting import (
     build_action_logs_table,
     build_action_preview_panel,
+    build_daily_brief_panel,
+    build_extraction_preview_table,
     build_memories_table,
+    build_research_panel,
     build_task_summary_panel,
     build_tasks_table,
 )
@@ -41,7 +53,7 @@ from jenie.utils.logging import configure_logging
 
 app = typer.Typer(
     name="jenie",
-    help="Jenie — Context-to-Action Personal AI Agent (Nebius Token Factory + NVIDIA Nemotron 3.5 Super VL).",
+    help="Jenie — Context-to-Action Personal AI Agent (Nebius Token Factory + NVIDIA Nemotron 3.5 Super VL + Tavily).",
     no_args_is_help=False,
 )
 task_app = typer.Typer(help="Create, update, complete, and delete tasks (with approval).")
@@ -69,6 +81,15 @@ def _build_services(
     task_service = TaskService(repo)
     approval_service = ApprovalService(repo, task_service)
     return repo, memory_service, task_service, approval_service
+
+
+def _optional_nebius_client(settings: Settings) -> NebiusClient | None:
+    if not settings.is_nebius_configured():
+        return None
+    try:
+        return NebiusClient(settings)
+    except NebiusClientError:
+        return None
 
 
 def _make_confirm_callback(auto_yes: bool = False) -> ConfirmCallback:
@@ -106,33 +127,54 @@ def _render_response(content: str, badge: str) -> None:
 
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context) -> None:
-    """Start Jenie's interactive chat session when run without a subcommand."""
+    """Start Jenie's interactive agent session when run without a subcommand."""
     if ctx.invoked_subcommand is not None:
         return
 
     settings = _bootstrap()
+    _, memory_service, task_service, approval_service = _build_services(settings)
     _render_banner(settings.nebius_model)
 
     issues = settings.validate_for_nebius()
     if issues:
-        console.print("[yellow]Setup needed before chatting:[/yellow]")
+        console.print("[yellow]Setup needed before interactive AI chat:[/yellow]")
         for issue in issues:
             console.print(f"  • {issue}")
         console.print(
-            "\nCopy [bold].env.example[/bold] to [bold].env[/bold], add your Nebius key, "
-            "then run [bold]python -m jenie check --live[/bold].\n"
-            "[dim]Local task & memory commands already work right now: "
-            "python -m jenie tasks | task add | memory list | logs[/dim]"
+            "\nAdd your keys to [bold].env[/bold] and run [bold]python -m jenie check --live[/bold].\n"
+            "[dim]Local commands already work: today | tasks | task add | memory | logs | generate-sample[/dim]"
         )
         raise typer.Exit(code=1)
 
     try:
-        client = NebiusClient(settings)
+        nebius_client = NebiusClient(settings)
     except NebiusClientError as exc:
         console.print(f"[bold red]Config error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    console.print("[dim]Type your message and press Enter. Commands: /clear, /exit[/dim]\n")
+    search_tool = TavilySearchTool(settings) if settings.is_tavily_configured() else None
+    research_service = ResearchService(search_tool, nebius_client) if search_tool else None
+    image_tool = ImageAnalysisTool(nebius_client)
+    brief_tool = DailyBriefTool(task_service, memory_service, nebius_client)
+    registry = build_default_registry(
+        task_service=task_service,
+        memory_service=memory_service,
+        approval_service=approval_service,
+        daily_brief_tool=brief_tool,
+        confirm_fn=_make_confirm_callback(False),
+        research_service=research_service,
+        image_analysis_tool=image_tool,
+    )
+    orchestrator = AgentOrchestrator(
+        nebius_client=nebius_client,
+        context_builder=ContextBuilder(task_service, memory_service),
+        memory_service=memory_service,
+        tool_registry=registry,
+    )
+
+    console.print(
+        "[dim]Commands: /today, /tasks, /tools, /clear, /exit[/dim]\n"
+    )
     history: list[dict[str, str]] = []
 
     while True:
@@ -144,24 +186,42 @@ def main(ctx: typer.Context) -> None:
 
         if not user_input:
             continue
-        if user_input.lower() in {"/exit", "/quit", "exit", "quit"}:
+        cmd = user_input.lower()
+        if cmd in {"/exit", "/quit", "exit", "quit"}:
             console.print("[dim]Goodbye.[/dim]")
             break
-        if user_input.lower() == "/clear":
+        if cmd == "/clear":
             history.clear()
-            console.print("[dim]Conversation cleared.[/dim]")
+            console.print("[dim]Conversation buffer cleared (saved SQLite tasks/memories kept).[/dim]")
+            continue
+        if cmd == "/tools":
+            console.print(f"[cyan]Registered tools:[/cyan] {', '.join(registry.names())}")
+            continue
+        if cmd == "/tasks":
+            items = task_service.list_tasks(include_completed=False)
+            console.print(build_tasks_table(items, title="Active Tasks") if items else "[dim]No active tasks.[/dim]")
+            continue
+        if cmd == "/today":
+            brief = brief_tool.generate(use_ai=True)
+            console.print(build_daily_brief_panel(brief))
             continue
 
         try:
-            with console.status("[cyan]Thinking via Nemotron on Nebius...[/cyan]"):
-                reply = client.ask(user_input, history=history)
+            with console.status("[cyan]Jenie is reasoning via Nemotron on Nebius...[/cyan]"):
+                result = orchestrator.run_turn(user_input, history=history)
         except NebiusClientError as exc:
             console.print(f"[bold red]Error:[/bold red] {exc}")
             continue
 
-        _render_response(reply.content, reply.provenance_badge())
+        parts = [f"{result.model or settings.nebius_model}", f"{result.latency_ms / 1000:.2f}s"]
+        if result.total_tokens:
+            parts.append(f"{result.total_tokens} tok")
+        if result.tools_used:
+            parts.append(f"tools: {', '.join(result.tools_used)}")
+        _render_response(result.content, " · ".join(parts))
+
         history.append({"role": "user", "content": user_input})
-        history.append({"role": "assistant", "content": reply.content})
+        history.append({"role": "assistant", "content": result.content})
 
 
 # ------------------------------------------------------------------
@@ -256,6 +316,138 @@ def check(
 def version() -> None:
     """Print Jenie version and current build phase."""
     console.print(f"Jenie v{__version__} — {__phase__}")
+
+
+# ------------------------------------------------------------------
+# Flagship workflows: Screenshot-to-Action, Tavily Search, Daily Brief
+# ------------------------------------------------------------------
+@app.command("analyze-image")
+def analyze_image(
+    image_path: str = typer.Argument(..., help="Path to a screenshot (.png, .jpg, .jpeg, .webp)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Approve all extracted tasks without prompting."),
+    propose: bool = typer.Option(
+        True,
+        "--propose/--extract-only",
+        help="Propose saving extracted tasks through the approval workflow.",
+    ),
+) -> None:
+    """Analyze a screenshot with Nemotron 3.5 Super VL and propose structured tasks."""
+    settings = _bootstrap()
+    _, _, _, approval = _build_services(settings)
+
+    try:
+        client = NebiusClient(settings)
+        tool = ImageAnalysisTool(client)
+        with console.status("[cyan]Analyzing image with Nemotron 3.5 Super VL on Nebius...[/cyan]"):
+            result = tool.analyze(image_path)
+    except (NebiusClientError, ImagePrepError, ImageAnalysisError) as exc:
+        console.print(f"[bold red]Image analysis failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    badge_parts = [result.model or settings.nebius_model, "Nebius Token Factory"]
+    if result.latency_ms is not None:
+        badge_parts.append(f"{result.latency_ms / 1000:.2f}s")
+
+    console.print(
+        Panel(
+            result.summary or "(no summary returned)",
+            title=f"[bold green]Visual Analysis — {result.source_type}[/bold green]",
+            subtitle=f"[dim]{' · '.join(badge_parts)}[/dim]",
+            border_style="green",
+        )
+    )
+
+    if result.missing_or_uncertain:
+        console.print("[yellow]Uncertain / missing details:[/yellow]")
+        for note in result.missing_or_uncertain:
+            console.print(f"  • {note}")
+
+    if not result.items:
+        console.print("[dim]No actionable tasks found in this image.[/dim]")
+        return
+
+    console.print(build_extraction_preview_table(result))
+
+    if not propose:
+        return
+
+    confirm_cb = _make_confirm_callback(yes)
+    for item in result.items:
+        payload = item.to_task_create(source_hash=result.source_hash)
+        outcome = approval.propose_create_task(payload, confirm_fn=confirm_cb)
+        style = "green" if outcome.execution_status == ExecutionStatus.SUCCESSFUL else "yellow"
+        console.print(f"[{style}]{outcome.message}[/{style}] [dim](log #{outcome.log_id})[/dim]")
+
+
+@app.command()
+def search(
+    query: str = typer.Argument(..., help="Topic to research via Tavily Search."),
+    max_results: int = typer.Option(5, "--max-results", "-n", min=1, max=10),
+    depth: str = typer.Option("basic", "--depth", help="Tavily search depth: basic or advanced."),
+    synthesize: bool = typer.Option(
+        True,
+        "--synthesize/--raw",
+        help="Synthesize search results with Nemotron when NEBIUS_API_KEY is configured.",
+    ),
+) -> None:
+    """Run live web research using Tavily Search and display cited results."""
+    settings = _bootstrap()
+    search_tool = TavilySearchTool(settings)
+    nebius_client = _optional_nebius_client(settings) if synthesize else None
+    service = ResearchService(search_tool, nebius_client=nebius_client)
+
+    try:
+        with console.status("[cyan]Searching the live web with Tavily...[/cyan]"):
+            report = service.research(
+                query,
+                max_results=max_results,
+                search_depth=depth,
+                synthesize=synthesize,
+            )
+    except WebSearchError as exc:
+        console.print(f"[bold red]Search failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(build_research_panel(report))
+
+
+@app.command()
+def today(
+    upcoming_days: int = typer.Option(7, "--days", "-d", min=1, max=30),
+    ai: bool = typer.Option(
+        True,
+        "--ai/--offline",
+        help="Enhance suggestion phrasing with Nemotron when NEBIUS_API_KEY is configured.",
+    ),
+) -> None:
+    """Generate your Daily Intelligence Briefing from saved SQLite tasks and memories."""
+    settings = _bootstrap()
+    _, memory_service, task_service, _ = _build_services(settings)
+    nebius_client = _optional_nebius_client(settings) if ai else None
+    brief_tool = DailyBriefTool(task_service, memory_service, nebius_client=nebius_client)
+
+    with console.status("[cyan]Building your daily briefing...[/cyan]"):
+        brief = brief_tool.generate(upcoming_days=upcoming_days, use_ai=ai)
+    console.print(build_daily_brief_panel(brief))
+
+
+@app.command("generate-sample")
+def generate_sample(
+    output: str = typer.Option(
+        "data/uploads/sample_assignments.png",
+        "--output",
+        "-o",
+        help="Where to save the synthetic sample screenshot.",
+    ),
+    variant: str = typer.Option(
+        "assignments",
+        "--variant",
+        help="Sample type: assignments or unrelated.",
+    ),
+) -> None:
+    """Generate a synthetic test screenshot locally (no personal images needed)."""
+    path = generate_sample_screenshot(Path(output), variant=variant)
+    console.print(f"[green]Generated sample screenshot:[/green] {path}")
 
 
 # ------------------------------------------------------------------

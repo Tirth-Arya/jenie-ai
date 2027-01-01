@@ -52,6 +52,14 @@ class NebiusConnectionError(NebiusClientError):
     """Raised on persistent network, timeout, or 5xx errors."""
 
 
+class ToolCallInfo(BaseModel):
+    """Normalized tool call returned by an OpenAI-compatible model."""
+
+    id: str
+    name: str
+    arguments_json: str = "{}"
+
+
 class LLMResponse(BaseModel):
     """Structured inference response with provenance metadata."""
 
@@ -64,6 +72,7 @@ class LLMResponse(BaseModel):
     completion_tokens: int | None = None
     total_tokens: int | None = None
     finish_reason: str | None = None
+    tool_calls: list[ToolCallInfo] = []
 
     def provenance_badge(self) -> str:
         """Compact single-line provenance readout for Rich panels."""
@@ -108,6 +117,9 @@ class NebiusClient:
         temperature: float = 0.2,
         max_tokens: int = 1024,
         model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+        response_format: dict[str, Any] | None = None,
         extra_kwargs: dict[str, Any] | None = None,
     ) -> LLMResponse:
         """Send a chat completion request directly to Nebius Token Factory."""
@@ -119,6 +131,11 @@ class NebiusClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = tool_choice or "auto"
+        if response_format:
+            kwargs["response_format"] = response_format
         if extra_kwargs:
             kwargs.update(extra_kwargs)
 
@@ -198,7 +215,7 @@ class NebiusClient:
         system_prompt: str = PHASE1_SYSTEM_PROMPT,
         history: list[dict[str, Any]] | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int = 2048,
     ) -> LLMResponse:
         """Convenience single-turn (or history-aware) text helper."""
         messages: list[dict[str, Any]] = []
@@ -215,7 +232,7 @@ class NebiusClient:
             "Reply with exactly: JENIE_OK",
             system_prompt="You are performing a connectivity self-test.",
             temperature=0.0,
-            max_tokens=16,
+            max_tokens=256,
         )
 
     def _parse_response(
@@ -238,6 +255,20 @@ class NebiusClient:
                 for part in content
             )
 
+        raw_tool_calls = getattr(message, "tool_calls", None) or []
+        parsed_tool_calls: list[ToolCallInfo] = []
+        for tc in raw_tool_calls:
+            fn = getattr(tc, "function", None)
+            if fn is None:
+                continue
+            parsed_tool_calls.append(
+                ToolCallInfo(
+                    id=getattr(tc, "id", "") or "",
+                    name=getattr(fn, "name", "") or "",
+                    arguments_json=getattr(fn, "arguments", None) or "{}",
+                )
+            )
+
         usage = getattr(raw, "usage", None)
         return LLMResponse(
             content=content.strip(),
@@ -248,6 +279,7 @@ class NebiusClient:
             completion_tokens=getattr(usage, "completion_tokens", None) if usage else None,
             total_tokens=getattr(usage, "total_tokens", None) if usage else None,
             finish_reason=getattr(first, "finish_reason", None),
+            tool_calls=parsed_tool_calls,
         )
 
     @staticmethod

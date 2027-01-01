@@ -409,6 +409,23 @@ class MemoryRepository:
             row = conn.execute("SELECT * FROM action_logs WHERE id = ?", (log_id,)).fetchone()
         return self._row_to_action_log(row) if row else None
 
+    def get_action_log(self, log_id: int) -> ActionLog | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM action_logs WHERE id = ?", (log_id,)).fetchone()
+        return self._row_to_action_log(row) if row else None
+
+    def list_pending_approvals(self) -> list[ActionLog]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM action_logs
+                WHERE approval_status = ?
+                ORDER BY id ASC
+                """,
+                (ApprovalStatus.PENDING.value,),
+            ).fetchall()
+        return [self._row_to_action_log(row) for row in rows]
+
     def list_action_logs(self, limit: int = 50) -> list[ActionLog]:
         safe_limit = max(1, min(limit, 500))
         with self.db.connect() as conn:

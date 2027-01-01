@@ -318,6 +318,20 @@ def version() -> None:
     console.print(f"Jenie v{__version__} — {__phase__}")
 
 
+@app.command()
+def serve(
+    port: int = typer.Option(8420, "--port", "-p", min=1024, max=65535),
+) -> None:
+    """Start Jenie's local-only FastAPI server (http://127.0.0.1:<port>)."""
+    from jenie.api.server import run_server
+
+    console.print(
+        f"[bold magenta]Starting Jenie API[/bold magenta] at [cyan]http://127.0.0.1:{port}[/cyan] "
+        "[dim](Ctrl+C to stop)[/dim]"
+    )
+    run_server(host="127.0.0.1", port=port)
+
+
 # ------------------------------------------------------------------
 # Flagship workflows: Screenshot-to-Action, Tavily Search, Daily Brief
 # ------------------------------------------------------------------

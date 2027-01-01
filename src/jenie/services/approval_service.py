@@ -275,5 +275,134 @@ class ApprovalService:
 
         return self.execute_with_approval(proposal, _run, confirm_fn=confirm_fn)
 
+    def queue_proposal(self, proposal: ProposedAction) -> ActionLog:
+        """Persist a proposal as pending so a GUI/API user can approve or reject later."""
+        return self.repo.create_action_log(
+            ActionLogCreate(
+                action_type=proposal.action_type,
+                action_data=proposal.details,
+                approval_status=ApprovalStatus.PENDING,
+                execution_status=ExecutionStatus.NOT_EXECUTED,
+                result_summary=proposal.summary,
+            )
+        )
+
+    def list_pending(self) -> list[ActionLog]:
+        """Return all pending approval items awaiting user decision."""
+        return self.repo.list_pending_approvals()
+
+    def approve_pending(self, log_id: int) -> ActionResult:
+        """Execute a queued pending action through an explicit allowlist dispatcher."""
+        log = self.repo.get_action_log(log_id)
+        if log is None:
+            raise ValueError(f"Approval item #{log_id} not found.")
+        if log.approval_status != ApprovalStatus.PENDING:
+            return ActionResult(
+                log_id=log.id,
+                action_type=log.action_type,
+                approval_status=log.approval_status,
+                execution_status=log.execution_status,
+                message=f"Approval item #{log.id} was already {log.approval_status.value}.",
+            )
+
+        try:
+            message, data = self._dispatch_pending_action(log)
+        except Exception as exc:
+            error_message = f"Execution failed: {exc}"
+            self.repo.update_action_log(
+                log.id,
+                approval_status=ApprovalStatus.APPROVED,
+                execution_status=ExecutionStatus.FAILED,
+                result_summary=error_message,
+            )
+            return ActionResult(
+                log_id=log.id,
+                action_type=log.action_type,
+                approval_status=ApprovalStatus.APPROVED,
+                execution_status=ExecutionStatus.FAILED,
+                message=error_message,
+            )
+
+        self.repo.update_action_log(
+            log.id,
+            approval_status=ApprovalStatus.APPROVED,
+            execution_status=ExecutionStatus.SUCCESSFUL,
+            result_summary=message,
+        )
+        return ActionResult(
+            log_id=log.id,
+            action_type=log.action_type,
+            approval_status=ApprovalStatus.APPROVED,
+            execution_status=ExecutionStatus.SUCCESSFUL,
+            message=message,
+            data=data,
+        )
+
+    def reject_pending(self, log_id: int) -> ActionResult:
+        """Reject a queued pending action without mutating any data."""
+        log = self.repo.get_action_log(log_id)
+        if log is None:
+            raise ValueError(f"Approval item #{log_id} not found.")
+        if log.approval_status != ApprovalStatus.PENDING:
+            return ActionResult(
+                log_id=log.id,
+                action_type=log.action_type,
+                approval_status=log.approval_status,
+                execution_status=log.execution_status,
+                message=f"Approval item #{log.id} was already {log.approval_status.value}.",
+            )
+
+        message = f"Rejected by user: {log.result_summary}"
+        self.repo.update_action_log(
+            log.id,
+            approval_status=ApprovalStatus.REJECTED,
+            execution_status=ExecutionStatus.NOT_EXECUTED,
+            result_summary=message,
+        )
+        return ActionResult(
+            log_id=log.id,
+            action_type=log.action_type,
+            approval_status=ApprovalStatus.REJECTED,
+            execution_status=ExecutionStatus.NOT_EXECUTED,
+            message=message,
+        )
+
+    def _dispatch_pending_action(self, log: ActionLog) -> tuple[str, Any]:
+        data = log.action_data
+        if log.action_type == "create_task":
+            payload = TaskCreate.model_validate(data)
+            result = self.task_service.create_task(payload, allow_duplicate=False)
+            if not result.created:
+                return (
+                    f"Skipped duplicate of existing task #{result.duplicate_of_id}: "
+                    f"{result.task.title}",
+                    result.task,
+                )
+            return f"Created task #{result.task.id}: {result.task.title}", result.task
+
+        if log.action_type == "update_task":
+            task_id = int(data["task_id"])
+            updates = TaskUpdate.model_validate(data.get("changes", {}))
+            updated = self.task_service.update_task(task_id, updates)
+            if updated is None:
+                raise ValueError(f"Task #{task_id} not found.")
+            return f"Updated task #{updated.id}: {updated.title}", updated
+
+        if log.action_type == "complete_task":
+            task_id = int(data.get("task_id", data.get("id")))
+            done = self.task_service.complete_task(task_id)
+            if done is None:
+                raise ValueError(f"Task #{task_id} not found.")
+            return f"Completed task #{done.id}: {done.title}", done
+
+        if log.action_type == "delete_task":
+            task_id = int(data.get("task_id", data.get("id")))
+            deleted = self.task_service.delete_task(task_id)
+            if not deleted:
+                raise ValueError(f"Task #{task_id} not found.")
+            return f"Deleted task #{task_id}", {"deleted_id": task_id}
+
+        raise ValueError(f"Unsupported pending action type: {log.action_type!r}")
+
     def recent_logs(self, limit: int = 20) -> list[ActionLog]:
         return self.repo.list_action_logs(limit=limit)

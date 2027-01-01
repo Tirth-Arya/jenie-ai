@@ -21,6 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+app = ["fastapi", "uvicorn", "python-multipart"]
 
 [project.scripts]
 jenie = "jenie.cli:app"

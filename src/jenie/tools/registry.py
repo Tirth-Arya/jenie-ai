@@ -51,8 +51,8 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, RegisteredTool] = {}
 
-    def register(self, tool: RegisteredTool) -> None:
-        if tool.name in self._tools:
+    def register(self, tool: RegisteredTool, *, replace: bool = False) -> None:
+        if tool.name in self._tools and not replace:
             raise ValueError(f"Tool {tool.name!r} is already registered.")
         self._tools[tool.name] = tool
 

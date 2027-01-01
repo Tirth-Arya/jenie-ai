@@ -211,3 +211,71 @@ class ActionLog(BaseModel):
     execution_status: ExecutionStatus = ExecutionStatus.NOT_EXECUTED
     result_summary: str = ""
     created_at: str
+
+
+class ApproveOverrides(BaseModel):
+    """Optional inline edits supplied by the user right before approving a proposal."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    priority: TaskPriority | None = None
+    due_date: str | None = None
+    clear_due_date: bool = False
+    category: TaskCategory | None = None
+
+    @field_validator("title", "description", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("due_date")
+    @classmethod
+    def _validate_override_date(cls, value: str | None) -> str | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        canonical, is_ambiguous = validate_due_date(value)
+        if is_ambiguous:
+            raise ValueError(
+                f"Ambiguous or invalid due_date {value!r}. Use ISO format YYYY-MM-DD."
+            )
+        return canonical
+
+
+class PlanStep(BaseModel):
+    """Single actionable sub-step inside a task's AI + Tavily action plan."""
+
+    step: str = Field(..., min_length=1, max_length=300)
+    minutes: int = Field(default=20, ge=5, le=480)
+    done: bool = False
+
+
+class PlanResource(BaseModel):
+    """Verified Tavily resource attached to a task action plan."""
+
+    title: str
+    url: str
+    snippet: str = ""
+
+
+class TaskActionPlan(BaseModel):
+    """Persisted step-by-step action plan chained from Nemotron + Tavily."""
+
+    task_id: int
+    summary: str = ""
+    estimated_minutes: int = 60
+    steps: list[PlanStep] = Field(default_factory=list)
+    resources: list[PlanResource] = Field(default_factory=list)
+    model: str | None = None
+    latency_ms: float | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class WorkloadWarning(BaseModel):
+    """Detected deadline collision or tight high-priority workload cluster."""
+
+    severity: str = "warn"  # "warn" | "high"
+    headline: str
+    dates: list[str] = Field(default_factory=list)
+    task_titles: list[str] = Field(default_factory=list)
+    advice: str = ""

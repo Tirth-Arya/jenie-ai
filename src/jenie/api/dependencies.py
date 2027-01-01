@@ -10,8 +10,10 @@ from jenie.memory.database import Database
 from jenie.memory.repository import MemoryRepository
 from jenie.services.approval_service import ApprovalService
 from jenie.services.memory_service import MemoryService
+from jenie.services.plan_service import ActionPlanService
 from jenie.services.research_service import ResearchService
 from jenie.services.task_service import TaskService
+from jenie.services.trace_service import TraceService
 from jenie.tools.daily_brief import DailyBriefTool
 from jenie.tools.image_analysis import ImageAnalysisTool
 from jenie.tools.web_search import TavilySearchTool
@@ -32,6 +34,8 @@ class AppState:
     research_service: ResearchService | None
     image_tool: ImageAnalysisTool | None
     brief_tool: DailyBriefTool
+    plan_service: ActionPlanService
+    trace_service: TraceService
 
 
 def build_app_state(
@@ -70,6 +74,8 @@ def build_app_state(
     )
     image_tool = ImageAnalysisTool(resolved_nebius) if resolved_nebius is not None else None
     brief_tool = DailyBriefTool(task_service, memory_service, resolved_nebius)
+    plan_service = ActionPlanService(repo, resolved_nebius, resolved_search)
+    trace_service = TraceService()
 
     return AppState(
         settings=cfg,
@@ -82,4 +88,6 @@ def build_app_state(
         research_service=research_service,
         image_tool=image_tool,
         brief_tool=brief_tool,
+        plan_service=plan_service,
+        trace_service=trace_service,
     )

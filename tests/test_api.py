@@ -183,3 +183,47 @@ def test_search_and_chat_queue_mutating_tool_call(tmp_path) -> None:
     assert len(approvals) == 1
     assert approvals[0]["approval_status"] == "pending"
     assert client.get("/api/tasks").json() == []
+
+
+def test_desktop_gui_static_assets_and_analyze_sample_route(tmp_path) -> None:
+    mock_nebius = MagicMock()
+    mock_nebius.chat.return_value = _fake_llm(
+        json.dumps(
+            {
+                "source_type": "assignment_announcement",
+                "extracted_text": "DBMS Assignment 3 due 2027-01-05",
+                "key_facts": [],
+                "items": [
+                    {
+                        "title": "DBMS Assignment 3",
+                        "deadline": "2027-01-05",
+                        "priority": "high",
+                        "category": "study",
+                        "confidence": 0.95,
+                    }
+                ],
+                "missing_or_uncertain": [],
+                "summary": "Demo sample parsed.",
+            }
+        )
+    )
+    client = _make_client(tmp_path, mock_nebius=mock_nebius)
+
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "jenie" in root.text.lower()
+    assert "/static/styles.css" in root.text
+
+    css = client.get("/static/styles.css")
+    js = client.get("/static/app.js")
+    assert css.status_code == 200 and "#0a070d" in css.text and "#681f47" in css.text
+    assert js.status_code == 200 and "/api/analyze-sample" in js.text
+
+    sample_res = client.post("/api/analyze-sample")
+    assert sample_res.status_code == 200
+    assert len(sample_res.json()["queued_approvals"]) == 1
+
+    # Verify security headers are applied on localhost responses
+    assert root.headers.get("x-content-type-options") == "nosniff"
+    assert root.headers.get("x-frame-options") == "DENY"
+    assert root.headers.get("referrer-policy") == "no-referrer"

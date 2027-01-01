@@ -11,6 +11,8 @@ from jenie.memory.models import (
     ActionLog,
     ActionLogCreate,
     ApprovalStatus,
+    ApproveOverrides,
+    DueDateSource,
     ExecutionStatus,
     TaskCreate,
     TaskUpdate,
@@ -291,7 +293,12 @@ class ApprovalService:
         """Return all pending approval items awaiting user decision."""
         return self.repo.list_pending_approvals()
 
-    def approve_pending(self, log_id: int) -> ActionResult:
+    def approve_pending(
+        self,
+        log_id: int,
+        *,
+        overrides: ApproveOverrides | None = None,
+    ) -> ActionResult:
         """Execute a queued pending action through an explicit allowlist dispatcher."""
         log = self.repo.get_action_log(log_id)
         if log is None:
@@ -305,6 +312,26 @@ class ApprovalService:
                 message=f"Approval item #{log.id} was already {log.approval_status.value}.",
             )
 
+        updated_data: dict[str, Any] | None = None
+        if overrides is not None and log.action_type == "create_task":
+            merged = dict(log.action_data)
+            if overrides.title is not None:
+                merged["title"] = overrides.title
+            if overrides.description is not None:
+                merged["description"] = overrides.description
+            if overrides.priority is not None:
+                merged["priority"] = overrides.priority.value
+            if overrides.category is not None:
+                merged["category"] = overrides.category.value
+            if overrides.clear_due_date:
+                merged["due_date"] = None
+                merged["due_date_source"] = None
+            elif overrides.due_date is not None:
+                merged["due_date"] = overrides.due_date
+                merged["due_date_source"] = DueDateSource.USER.value
+            updated_data = merged
+            log = log.model_copy(update={"action_data": merged})
+
         try:
             message, data = self._dispatch_pending_action(log)
         except Exception as exc:
@@ -314,6 +341,7 @@ class ApprovalService:
                 approval_status=ApprovalStatus.APPROVED,
                 execution_status=ExecutionStatus.FAILED,
                 result_summary=error_message,
+                action_data=updated_data,
             )
             return ActionResult(
                 log_id=log.id,
@@ -328,6 +356,7 @@ class ApprovalService:
             approval_status=ApprovalStatus.APPROVED,
             execution_status=ExecutionStatus.SUCCESSFUL,
             result_summary=message,
+            action_data=updated_data,
         )
         return ActionResult(
             log_id=log.id,

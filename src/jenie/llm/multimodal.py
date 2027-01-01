@@ -12,7 +12,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
 SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+SUPPORTED_DOCUMENT_EXTENSIONS = SUPPORTED_EXTENSIONS | {".pdf"}
 MAX_FILE_BYTES = 15 * 1024 * 1024  # 15 MB
+MAX_PDF_PAGES = 4
 DEFAULT_MAX_DIMENSION = 1600
 
 _EXT_TO_FORMAT = {
@@ -121,6 +123,51 @@ def prepare_image(
         resized=resized,
         data_url=f"data:{mime_type};base64,{b64}",
     )
+
+
+def render_pdf_to_images(
+    pdf_path: str | Path,
+    output_dir: str | Path,
+    *,
+    max_pages: int = MAX_PDF_PAGES,
+    scale: float = 2.0,
+) -> list[Path]:
+    """Render up to `max_pages` of a PDF into PNG images for Nemotron VL."""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError as exc:
+        raise ImagePrepError(
+            "PDF support requires 'pypdfium2'. Install it with: pip install pypdfium2"
+        ) from exc
+
+    src = Path(pdf_path)
+    if not src.exists() or not src.is_file():
+        raise ImagePrepError(f"PDF file not found: {src}")
+
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    rendered: list[Path] = []
+    try:
+        pdf = pdfium.PdfDocument(str(src))
+        try:
+            page_count = min(len(pdf), max(1, max_pages))
+            for idx in range(page_count):
+                page = pdf[idx]
+                bitmap = page.render(scale=scale)
+                pil_img = bitmap.to_pil()
+                page_out = out_dir / f"{src.stem}_page_{idx + 1}.png"
+                pil_img.save(page_out, format="PNG", optimize=True)
+                rendered.append(page_out)
+                page.close()
+        finally:
+            pdf.close()
+    except Exception as exc:
+        raise ImagePrepError(f"Could not render PDF {src.name}: {exc}") from exc
+
+    if not rendered:
+        raise ImagePrepError(f"PDF {src.name} contained no renderable pages.")
+    return rendered
 
 
 def build_multimodal_messages(

@@ -25,7 +25,7 @@ All core modules, services, CLI workflows, offline tests (**39/39 passing**), an
 - [x] **Phase 5 — Task Management & Approval Gate:** `TaskService` (duplicate detection + daily buckets), fail-closed `ApprovalService`, Rich tables & preview panels.
 - [x] **Phase 6 — Tavily Research:** `TavilySearchTool` + `ResearchService` preserving exact source titles & URLs with live Nemotron synthesis verified.
 - [x] **Phase 7 — Daily Intelligence Briefing:** `DailyBriefTool` grounded in real SQLite tasks and memories with live AI phrasing verified.
-- [ ] **Phase 8 — Hackathon Submission:** Pin tested dependency versions, record <3 min YouTube demo following `docs/demo_script.md`, complete Devpost submission.
+- [x] **Phase 8 — Submission Polish (Code Complete):** Tested dependency versions pinned in `requirements.txt`, architecture & 2m 40s demo script included, clean GitHub history pushed. *(Manual final steps: record <3 min YouTube demo following `docs/demo_script.md` and submit on Devpost.)*
 
 ---
 

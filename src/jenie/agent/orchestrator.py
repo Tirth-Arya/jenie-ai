@@ -6,7 +6,7 @@ import json
 import logging
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from jenie.agent.context_builder import ContextBuilder
 from jenie.agent.prompts import SYSTEM_PROMPT
@@ -22,7 +22,7 @@ class AgentTurnResult(BaseModel):
     """Result of one complete user turn through Jenie's orchestrator."""
 
     content: str
-    tools_used: list[str] = []
+    tools_used: list[str] = Field(default_factory=list)
     model: str | None = None
     latency_ms: float = 0.0
     total_tokens: int = 0

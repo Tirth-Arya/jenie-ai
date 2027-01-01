@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import date
+from collections import defaultdict
+from datetime import date, timedelta
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from jenie.memory.models import (
     Task,
@@ -14,9 +15,16 @@ from jenie.memory.models import (
     TaskPriority,
     TaskStatus,
     TaskUpdate,
+    WorkloadWarning,
 )
 from jenie.memory.repository import MemoryRepository
-from jenie.utils.dates import is_due_today, is_due_within_days, is_overdue, local_today
+from jenie.utils.dates import (
+    is_due_today,
+    is_due_within_days,
+    is_overdue,
+    local_today,
+    parse_iso_date,
+)
 
 
 class TaskCreateResult(BaseModel):
@@ -42,11 +50,11 @@ class TaskSummary(BaseModel):
 class DailyTaskBuckets(BaseModel):
     """Tasks grouped cleanly for daily briefings."""
 
-    overdue: list[Task] = []
-    due_today: list[Task] = []
-    upcoming: list[Task] = []
-    no_deadline: list[Task] = []
-    completed: list[Task] = []
+    overdue: list[Task] = Field(default_factory=list)
+    due_today: list[Task] = Field(default_factory=list)
+    upcoming: list[Task] = Field(default_factory=list)
+    no_deadline: list[Task] = Field(default_factory=list)
+    completed: list[Task] = Field(default_factory=list)
 
 
 class TaskService:
@@ -150,11 +158,111 @@ class TaskService:
                 buckets.due_today.append(task)
             elif is_due_within_days(task.due_date, upcoming_days, today=ref):
                 buckets.upcoming.append(task)
-            else:
-                # Future tasks beyond the brief window stay tracked in DB.
-                pass
 
         return buckets
+
+    def detect_deadline_collisions(
+        self,
+        *,
+        extra_items: list[tuple[str, str | None, str]] | None = None,
+        today: date | None = None,
+    ) -> list[WorkloadWarning]:
+        """Detect same-day collisions, 48-hour clusters, and overdue pileups.
+
+        `extra_items` is an optional list of `(title, iso_due_date, priority_str)`
+        for newly extracted (not yet approved) screenshot items.
+        """
+        ref = today or local_today()
+        active = self.repo.list_tasks(include_completed=False)
+
+        entries: list[tuple[date, str, str]] = []
+        seen: set[tuple[date, str]] = set()
+        for task in active:
+            parsed = parse_iso_date(task.due_date)
+            if parsed is None:
+                continue
+            key = (parsed, task.title.strip().lower())
+            seen.add(key)
+            entries.append((parsed, task.title, task.priority.value))
+
+        for title, raw_due, priority in extra_items or []:
+            parsed = parse_iso_date(raw_due)
+            if parsed is None:
+                continue
+            key = (parsed, title.strip().lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append((parsed, title, priority))
+
+        warnings: list[WorkloadWarning] = []
+        if not entries:
+            return warnings
+
+        entries.sort(key=lambda item: item[0])
+
+        # 1. Overdue pileup
+        overdue_items = [e for e in entries if e[0] < ref]
+        if len(overdue_items) >= 2:
+            warnings.append(
+                WorkloadWarning(
+                    severity="high",
+                    headline=f"{len(overdue_items)} overdue tasks stacked up",
+                    dates=sorted({e[0].isoformat() for e in overdue_items}),
+                    task_titles=[e[1] for e in overdue_items[:5]],
+                    advice="Clear or reschedule overdue items before taking on new deadlines.",
+                )
+            )
+
+        # 2. Same-day collisions (upcoming / today)
+        by_day: dict[date, list[tuple[date, str, str]]] = defaultdict(list)
+        for item in entries:
+            if item[0] >= ref:
+                by_day[item[0]].append(item)
+
+        flagged_dates: set[date] = set()
+        for day, items in sorted(by_day.items()):
+            if len(items) >= 2:
+                flagged_dates.add(day)
+                high_count = sum(1 for _, _, p in items if p == "high")
+                warnings.append(
+                    WorkloadWarning(
+                        severity="high" if high_count >= 1 else "warn",
+                        headline=f"{len(items)} deadlines collide on {day.isoformat()}",
+                        dates=[day.isoformat()],
+                        task_titles=[t for _, t, _ in items],
+                        advice="Start the highest-priority item at least 2 days early.",
+                    )
+                )
+
+        # 3. Tight 48-hour clusters (within next 21 days)
+        upcoming = [e for e in entries if ref <= e[0] <= ref + timedelta(days=21)]
+        idx = 0
+        while idx < len(upcoming):
+            start_day = upcoming[idx][0]
+            window = [e for e in upcoming if start_day <= e[0] <= start_day + timedelta(days=2)]
+            distinct_days = sorted({e[0] for e in window})
+            high_count = sum(1 for _, _, p in window if p == "high")
+            if len(distinct_days) >= 2 and (len(window) >= 3 or high_count >= 2):
+                if not all(d in flagged_dates for d in distinct_days):
+                    warnings.append(
+                        WorkloadWarning(
+                            severity="high" if high_count >= 2 else "warn",
+                            headline=(
+                                f"Tight 48h workload window: {len(window)} tasks "
+                                f"({distinct_days[0].isoformat()} to {distinct_days[-1].isoformat()})"
+                            ),
+                            dates=[d.isoformat() for d in distinct_days],
+                            task_titles=[t for _, t, _ in window[:5]],
+                            advice="Split prep across the preceding days so deadlines don't collide.",
+                        )
+                    )
+                    flagged_dates.update(distinct_days)
+                idx += len(window)
+            else:
+                idx += 1
+
+        return warnings
 
     @staticmethod
     def task_to_preview_dict(task: Task) -> dict[str, Any]:

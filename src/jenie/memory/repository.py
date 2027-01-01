@@ -18,7 +18,10 @@ from jenie.memory.models import (
     MemoryCategory,
     MemoryCreate,
     MessageRole,
+    PlanResource,
+    PlanStep,
     Task,
+    TaskActionPlan,
     TaskCategory,
     TaskCreate,
     TaskPriority,
@@ -28,6 +31,14 @@ from jenie.memory.models import (
     normalize_text,
 )
 from jenie.utils.dates import utc_now_iso
+
+
+_TASK_UPDATE_COLUMNS = frozenset(
+    {"title", "description", "priority", "due_date", "due_date_source", "category", "status", "updated_at"}
+)
+_LOG_UPDATE_COLUMNS = frozenset(
+    {"approval_status", "execution_status", "result_summary", "action_data"}
+)
 
 
 class MemoryRepository:
@@ -258,6 +269,8 @@ class MemoryRepository:
             return existing
 
         fields["updated_at"] = utc_now_iso()
+        if not set(fields).issubset(_TASK_UPDATE_COLUMNS):
+            raise ValueError("Invalid task update column.")
         set_clause = ", ".join(f"{col} = ?" for col in fields)
         params = list(fields.values()) + [task_id]
 
@@ -390,6 +403,7 @@ class MemoryRepository:
         approval_status: ApprovalStatus | None = None,
         execution_status: ExecutionStatus | None = None,
         result_summary: str | None = None,
+        action_data: dict[str, Any] | None = None,
     ) -> ActionLog | None:
         fields: dict[str, Any] = {}
         if approval_status is not None:
@@ -398,8 +412,12 @@ class MemoryRepository:
             fields["execution_status"] = execution_status.value
         if result_summary is not None:
             fields["result_summary"] = result_summary
+        if action_data is not None:
+            fields["action_data"] = json.dumps(action_data, ensure_ascii=False, sort_keys=True)
 
         if fields:
+            if not set(fields).issubset(_LOG_UPDATE_COLUMNS):
+                raise ValueError("Invalid action log update column.")
             set_clause = ", ".join(f"{col} = ?" for col in fields)
             params = list(fields.values()) + [log_id]
             with self.db.connect() as conn:
@@ -409,6 +427,23 @@ class MemoryRepository:
             row = conn.execute("SELECT * FROM action_logs WHERE id = ?", (log_id,)).fetchone()
         return self._row_to_action_log(row) if row else None
 
+    def get_action_log(self, log_id: int) -> ActionLog | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM action_logs WHERE id = ?", (log_id,)).fetchone()
+        return self._row_to_action_log(row) if row else None
+
+    def list_pending_approvals(self) -> list[ActionLog]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM action_logs
+                WHERE approval_status = ?
+                ORDER BY id ASC
+                """,
+                (ApprovalStatus.PENDING.value,),
+            ).fetchall()
+        return [self._row_to_action_log(row) for row in rows]
+
     def list_action_logs(self, limit: int = 50) -> list[ActionLog]:
         safe_limit = max(1, min(limit, 500))
         with self.db.connect() as conn:
@@ -417,3 +452,82 @@ class MemoryRepository:
                 (safe_limit,),
             ).fetchall()
         return [self._row_to_action_log(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Task Action Plans
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_plan(row: sqlite3.Row) -> TaskActionPlan:
+        raw_steps = json.loads(row["steps_json"] or "[]")
+        raw_resources = json.loads(row["resources_json"] or "[]")
+        return TaskActionPlan(
+            task_id=row["task_id"],
+            summary=row["summary"],
+            estimated_minutes=row["estimated_minutes"],
+            steps=[PlanStep.model_validate(s) for s in raw_steps],
+            resources=[PlanResource.model_validate(r) for r in raw_resources],
+            model=row["model"],
+            latency_ms=row["latency_ms"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def save_task_plan(self, plan: TaskActionPlan) -> TaskActionPlan:
+        now = utc_now_iso()
+        existing = self.get_task_plan(plan.task_id)
+        created_at = existing.created_at if existing else (plan.created_at or now)
+        steps_json = json.dumps([s.model_dump(mode="json") for s in plan.steps], ensure_ascii=False)
+        resources_json = json.dumps(
+            [r.model_dump(mode="json") for r in plan.resources], ensure_ascii=False
+        )
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO task_plans (
+                    task_id, summary, estimated_minutes, steps_json, resources_json,
+                    model, latency_ms, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    summary = excluded.summary,
+                    estimated_minutes = excluded.estimated_minutes,
+                    steps_json = excluded.steps_json,
+                    resources_json = excluded.resources_json,
+                    model = excluded.model,
+                    latency_ms = excluded.latency_ms,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    plan.task_id,
+                    plan.summary,
+                    plan.estimated_minutes,
+                    steps_json,
+                    resources_json,
+                    plan.model,
+                    plan.latency_ms,
+                    created_at,
+                    now,
+                ),
+            )
+        saved = self.get_task_plan(plan.task_id)
+        assert saved is not None
+        return saved
+
+    def get_task_plan(self, task_id: int) -> TaskActionPlan | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM task_plans WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+        return self._row_to_plan(row) if row else None
+
+    def list_plan_progress(self) -> dict[int, dict[str, int]]:
+        """Return `{task_id: {'done': n, 'total': m}}` for all saved plans."""
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT task_id, steps_json FROM task_plans").fetchall()
+        progress: dict[int, dict[str, int]] = {}
+        for row in rows:
+            steps = json.loads(row["steps_json"] or "[]")
+            done = sum(1 for s in steps if isinstance(s, dict) and s.get("done"))
+            progress[int(row["task_id"])] = {"done": done, "total": len(steps)}
+        return progress

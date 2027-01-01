@@ -225,7 +225,7 @@ def main(ctx: typer.Context) -> None:
 
 
 # ------------------------------------------------------------------
-# Core / Phase 1 commands
+# Core commands
 # ------------------------------------------------------------------
 @app.command()
 def ask(
@@ -316,6 +316,44 @@ def check(
 def version() -> None:
     """Print Jenie version and current build phase."""
     console.print(f"Jenie v{__version__} — {__phase__}")
+
+
+@app.command()
+def serve(
+    port: int = typer.Option(8420, "--port", "-p", min=1024, max=65535),
+) -> None:
+    """Start Jenie's local-only FastAPI server (http://127.0.0.1:<port>)."""
+    from jenie.api.server import run_server
+
+    console.print(
+        f"[bold magenta]Starting Jenie API[/bold magenta] at [cyan]http://127.0.0.1:{port}[/cyan] "
+        "[dim](Ctrl+C to stop)[/dim]"
+    )
+    run_server(host="127.0.0.1", port=port)
+
+
+@app.command("app")
+def launch_app(
+    port: int = typer.Option(8420, "--port", "-p", min=1024, max=65535),
+    no_open: bool = typer.Option(
+        False,
+        "--no-open",
+        help="Start the local app server without auto-opening a window.",
+    ),
+) -> None:
+    """Launch Jenie's dark-purple Desktop GUI app locally on 127.0.0.1."""
+    from jenie.ui.launcher import find_available_port, launch_desktop_app
+
+    chosen = find_available_port(port)
+    console.print(
+        Panel.fit(
+            f"[bold magenta]Jenie Desktop App[/bold magenta] [dim]v{__version__}[/dim]\n"
+            f"[dim]Local URL:[/dim] [cyan]http://127.0.0.1:{chosen}[/cyan]\n"
+            "[dim]Bound strictly to 127.0.0.1 · Press Ctrl+C to stop[/dim]",
+            border_style="magenta",
+        )
+    )
+    launch_desktop_app(port=chosen, open_window=not no_open)
 
 
 # ------------------------------------------------------------------
@@ -448,6 +486,29 @@ def generate_sample(
     """Generate a synthetic test screenshot locally (no personal images needed)."""
     path = generate_sample_screenshot(Path(output), variant=variant)
     console.print(f"[green]Generated sample screenshot:[/green] {path}")
+
+
+@app.command("export-ics")
+def export_ics(
+    output: str = typer.Option(
+        "data/jenie-tasks.ics",
+        "--output",
+        "-o",
+        help="Destination path for the iCalendar (.ics) file.",
+    ),
+    include_completed: bool = typer.Option(False, "--include-completed"),
+) -> None:
+    """Export tasks with deadlines as an RFC 5545 `.ics` calendar file."""
+    from jenie.utils.calendar_export import export_tasks_to_ics
+
+    settings = _bootstrap()
+    _, _, task_service, _ = _build_services(settings)
+    items = task_service.list_tasks(include_completed=include_completed)
+    ics_text, count = export_tasks_to_ics(items, include_completed=include_completed)
+    out = Path(output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(ics_text, encoding="utf-8")
+    console.print(f"[green]Exported {count} dated task(s) to:[/green] {out}")
 
 
 # ------------------------------------------------------------------

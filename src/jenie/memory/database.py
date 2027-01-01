@@ -55,6 +55,19 @@ CREATE TABLE IF NOT EXISTS action_logs (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS task_plans (
+    task_id INTEGER PRIMARY KEY,
+    summary TEXT NOT NULL DEFAULT '',
+    estimated_minutes INTEGER NOT NULL DEFAULT 60,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    resources_json TEXT NOT NULL DEFAULT '[]',
+    model TEXT,
+    latency_ms REAL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks(status, due_date);
 CREATE INDEX IF NOT EXISTS idx_tasks_source_hash ON tasks(source_hash);
 CREATE INDEX IF NOT EXISTS idx_memories_category_importance ON memories(category, importance DESC);

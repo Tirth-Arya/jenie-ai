@@ -17,7 +17,7 @@ from openai import (
     OpenAI,
     RateLimitError,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from jenie.config import Settings
 
@@ -25,10 +25,10 @@ logger = logging.getLogger("jenie.llm.nebius")
 
 PROVIDER_NAME = "Nebius Token Factory"
 
-PHASE1_SYSTEM_PROMPT = (
-    "You are Jenie, a focused, practical context-to-action personal productivity agent "
+DEFAULT_SYSTEM_PROMPT = (
+    "You are Jenie, a practical context-to-action personal productivity agent "
     "powered by NVIDIA Nemotron 3.5 Super VL on Nebius Token Factory. "
-    "Be concise, structured, and honest. Never invent dates, deadlines, or facts."
+    "Be concise, structured, and factual. Never invent dates, deadlines, or facts."
 )
 
 
@@ -72,7 +72,7 @@ class LLMResponse(BaseModel):
     completion_tokens: int | None = None
     total_tokens: int | None = None
     finish_reason: str | None = None
-    tool_calls: list[ToolCallInfo] = []
+    tool_calls: list[ToolCallInfo] = Field(default_factory=list)
 
     def provenance_badge(self) -> str:
         """Compact single-line provenance readout for Rich panels."""
@@ -212,7 +212,7 @@ class NebiusClient:
         self,
         prompt: str,
         *,
-        system_prompt: str = PHASE1_SYSTEM_PROMPT,
+        system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         history: list[dict[str, Any]] | None = None,
         temperature: float = 0.2,
         max_tokens: int = 2048,

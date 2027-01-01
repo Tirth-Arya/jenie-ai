@@ -1,10 +1,8 @@
 # Jenie
 
-**Your Context-to-Action Personal AI Agent** — turn scattered screenshots, notes, documents, and web research into structured, actionable plans.
+**Your Context-to-Action Personal AI Agent** — turn scattered screenshots, notes, documents, and live web research into structured, user-approved plans backed by persistent SQLite memory.
 
-Built for the **Nebius AI Builder Hackathon** using **NVIDIA Nemotron 3.5 Super VL** via **Nebius Token Factory** and live web research via **Tavily Search**.
-
-> **Status:** Phase 1 complete (Foundation & Nebius Token Factory Connection). Features are being built and verified phase by phase.
+Built for the **Nebius AI Builder Hackathon** using **NVIDIA Nemotron 3.5 Super VL** directly via **Nebius Token Factory** and live web search via **Tavily**.
 
 ---
 
@@ -12,20 +10,22 @@ Built for the **Nebius AI Builder Hackathon** using **NVIDIA Nemotron 3.5 Super 
 
 ```text
 Screenshot → Nemotron 3.5 Super VL (Nebius) → Structured Extraction + Dedup
-           → User Approval Gate → SQLite Memory & Tasks
+           → Fail-Closed Approval Gate → SQLite Memory & Tasks
            → Tavily Live Research & Daily Intelligence Briefing
 ```
 
-## Phase Roadmap
+## Status
 
-- [x] **Phase 1 — Foundation & Nebius Connection:** Project setup, typed `.env` config, secret-safe logging, direct Nebius Token Factory client with retries & provenance metadata, Rich/Typer CLI, unit tests.
-- [ ] **Phase 2 — Agent Core:** Orchestrator, system prompts, Pydantic schemas, fixed tool registry, controlled tool-calling loop.
-- [ ] **Phase 3 — Visual Intelligence:** Multimodal screenshot-to-task extraction with Pillow validation/resizing and `due_date_source` / confidence tracking.
-- [ ] **Phase 4 — Persistent Memory:** SQLite database, conversations, selective memories, context retrieval.
-- [ ] **Phase 5 — Task Management & Approval:** CRUD, duplicate prevention (`source_hash`), human-in-the-loop approval workflow.
-- [ ] **Phase 6 — Tavily Research:** Live web research with preserved source titles & URLs.
-- [ ] **Phase 7 — Daily Intelligence Briefing:** Prioritised daily plan grounded in saved tasks and deadlines.
-- [ ] **Phase 8 — Polish & Hackathon Submission:** Sample fixtures, clean-install check, architecture/demo docs, video.
+All core modules, services, CLI workflows, offline tests (**39/39 passing**), and live runtime checks against **Nebius Token Factory (`nvidia/Nemotron-3.5-Super-VL`)** and **Tavily Search** are complete and verified.
+
+- [x] **Phase 1 — Foundation & Nebius Connection:** Typed `.env` config, secret masking/redaction, direct Nebius Token Factory OpenAI-SDK client with retries & provenance metadata. Live ping verified (`JENIE_OK`).
+- [x] **Phase 2 — Agent Core:** Grounded prompts, `ContextBuilder`, fixed allowlist `ToolRegistry` (no shell/raw SQL), controlled `AgentOrchestrator` loop. Live tool calling verified (`get_tasks`).
+- [x] **Phase 3 — Visual Intelligence:** Pillow validation/resizing, SHA-256 `source_hash`, synthetic sample screenshot generator, `ImageAnalysisTool` with Pydantic validation & uncertainty flagging. Live extraction verified on both assignment and unrelated images.
+- [x] **Phase 4 — Persistent Memory:** SQLite DB (`conversations`, `tasks`, `memories`, `action_logs`), parameterised SQL only, selective memory dedup & keyword/importance/recency retrieval.
+- [x] **Phase 5 — Task Management & Approval Gate:** `TaskService` (duplicate detection + daily buckets), fail-closed `ApprovalService`, Rich tables & preview panels.
+- [x] **Phase 6 — Tavily Research:** `TavilySearchTool` + `ResearchService` preserving exact source titles & URLs with live Nemotron synthesis verified.
+- [x] **Phase 7 — Daily Intelligence Briefing:** `DailyBriefTool` grounded in real SQLite tasks and memories with live AI phrasing verified.
+- [ ] **Phase 8 — Hackathon Submission:** Pin tested dependency versions, record <3 min YouTube demo following `docs/demo_script.md`, complete Devpost submission.
 
 ---
 
@@ -34,48 +34,76 @@ Screenshot → Nemotron 3.5 Super VL (Nebius) → Structured Extraction + Dedup
 ### 1. Create a virtual environment (Python 3.11+)
 
 ```powershell
-py -3.11 -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-### 2. Install dependencies (editable mode)
+### 2. Install dependencies
 
 ```powershell
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
 ```
 
-*(Dependencies are also listed in `requirements.txt`.)*
-
-### 3. Configure environment variables
-
-Copy `.env.example` to `.env` and add your keys:
+### 3. Configure `.env` (local only — never commit!)
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Never commit `.env` to GitHub.
+Fill in:
+- `NEBIUS_API_KEY` — from Nebius Token Factory
+- `TAVILY_API_KEY` — from Tavily (for `search`)
 
-### 4. Verify your setup
+### 4. Verify your environment
 
 ```powershell
 python -m jenie check
 python -m jenie check --live
 ```
 
-### 5. Run Jenie (Phase 1)
+---
+
+## Commands
 
 ```powershell
-python -m jenie ask "Help me organise my tasks for today."
+# Interactive AI agent chat (uses Nemotron + SQLite context + approved tools)
 python -m jenie
+
+# Single prompt
+python -m jenie ask "Help me organise my tasks for today."
+
+# Generate a clean synthetic test screenshot (no personal data needed)
+python -m jenie generate-sample --output data/uploads/sample_assignments.png
+
+# Flagship workflow: screenshot → structured tasks → approval → SQLite
+python -m jenie analyze-image data/uploads/sample_assignments.png
+
+# Live web research with preserved source URLs
+python -m jenie search "latest developments in AI agents"
+
+# Daily Intelligence Briefing (works offline too with --offline)
+python -m jenie today
+
+# Task & memory management (all task mutations go through ApprovalService)
+python -m jenie tasks
+python -m jenie task add "Complete DBMS Assignment" --priority high --due 2027-01-05 --category study
+python -m jenie task complete 1
+python -m jenie memory add "I study Python best in the morning" --category preference --importance 4
+python -m jenie memory search "Python"
+python -m jenie logs
 ```
 
-### 6. Run tests
+---
+
+## Testing & Docs
 
 ```powershell
-pytest
+pytest -v
 ```
+
+- Architecture details: [docs/architecture.md](docs/architecture.md)
+- Hackathon demo script: [docs/demo_script.md](docs/demo_script.md)
 
 ---
 
